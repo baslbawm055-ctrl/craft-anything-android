@@ -1,0 +1,771 @@
+# Craft Anything for Android — phone layout redesign (crates/ui-egui)
+#
+# Base: upstream storytold/craft-anything @ v0.7.0-nightly.20261218.50249165423.1.g7b9098da718b
+#       + Yhoanes/craft-anything-android patches/craft-anything-v0.7.0-android.patch
+#       + Yhoanes/craft-anything-android patches/overlay/ copied into the tree
+#
+# Apply, from the repo root:
+#   git apply craft-anything-phone-layout.patch
+#
+# Build & test:
+#   cargo build --target aarch64-linux-android --release -p craft-anything-android-ui
+#   cargo test  -p craft-anything-ui-egui
+#
+# What it does (no feature, button, option, icon, colour or theme removed):
+#   theme.rs       phone module (600 / 44 / 48 / 56 / 86%), is_phone(), phone_touch()
+#   widgets.rs     Button + segmented minimum height on a phone
+#   icons.rs       icon button height on a phone
+#   titlebar.rs    phone always splits the bar; menu button; sub-bar scrolls; control() height
+#   sidebar.rs     drawer_open / set_drawer / drawer(); 48dp rows on a phone
+#   workbench.rs   phone_tab_bar() bottom tabs; rail_kinds_strip(); console stacks above them
+#   settings_ui.rs 48dp settings tabs on a phone; a one-row phone tab strip that fits 360dp
+#   lib.rs         phone_touch() every frame; drawer instead of the left panel on a phone
+#   icon_data.rs + assets/icons/menu.svg   one new Lucide glyph: "menu"
+#
+diff --git a/assets/icons/menu.svg b/assets/icons/menu.svg
+new file mode 100644
+index 0000000..d650d6d
+--- /dev/null
++++ b/assets/icons/menu.svg
+@@ -0,0 +1,17 @@
++<!-- @license lucide-static v0.469.0 - ISC -->
++<svg
++  class="lucide lucide-menu"
++  xmlns="http://www.w3.org/2000/svg"
++  width="24"
++  height="24"
++  viewBox="0 0 24 24"
++  fill="none"
++  stroke="currentColor"
++  stroke-width="2"
++  stroke-linecap="round"
++  stroke-linejoin="round"
++>
++  <path d="M4 12h16" />
++  <path d="M4 18h16" />
++  <path d="M4 6h16" />
++</svg>
+diff --git a/crates/ui-egui/src/icon_data.rs b/crates/ui-egui/src/icon_data.rs
+index 19a8a5e..499a42c 100644
+--- a/crates/ui-egui/src/icon_data.rs
++++ b/crates/ui-egui/src/icon_data.rs
+@@ -50,6 +50,7 @@ pub static ICONS: &[(&str, &[u8])] = &[
+     ("lock-open", include_bytes!("../../../assets/icons/lock-open.svg")),
+     ("lock", include_bytes!("../../../assets/icons/lock.svg")),
+     ("message-square", include_bytes!("../../../assets/icons/message-square.svg")),
++    ("menu", include_bytes!("../../../assets/icons/menu.svg")),
+     ("microscope", include_bytes!("../../../assets/icons/microscope.svg")),
+     ("minus", include_bytes!("../../../assets/icons/minus.svg")),
+     ("monitor", include_bytes!("../../../assets/icons/monitor.svg")),
+diff --git a/crates/ui-egui/src/icons.rs b/crates/ui-egui/src/icons.rs
+index 2fc9847..bea46d2 100644
+--- a/crates/ui-egui/src/icons.rs
++++ b/crates/ui-egui/src/icons.rs
+@@ -56,7 +56,9 @@ pub fn show(ui: &mut egui::Ui, name: &str, size: f32, tint: Color32) -> Response
+ /// Square icon button at a control size: transparent until hovered; `selected` gets the accent
+ /// treatment.
+ pub fn button(ui: &mut egui::Ui, name: &str, size: crate::theme::ControlSize, selected: bool, tooltip: &str) -> Response {
+-    button_box(ui, name, size.height(), selected, tooltip)
++    // On a phone an icon button is a fingertip tall whatever size it asked for.
++    let h = if crate::theme::is_phone(ui.ctx()) { size.height().max(crate::theme::phone::TOUCH) } else { size.height() };
++    button_box(ui, name, h, selected, tooltip)
+ }
+ 
+ /// [`button`] in a box of any size, for the title bar, whose sizes follow the window's chrome.
+diff --git a/crates/ui-egui/src/lib.rs b/crates/ui-egui/src/lib.rs
+index bdb6240..3cb2ae4 100644
+--- a/crates/ui-egui/src/lib.rs
++++ b/crates/ui-egui/src/lib.rs
+@@ -106,6 +106,7 @@ pub const USED_ICONS: &[&str] = &[
+     "list-tree",
+     "lock",
+     "message-square",
++    "menu",
+     "microscope",
+     "network",
+     "package",
+@@ -2768,6 +2769,8 @@ impl CraftApp {
+         self.shortcuts(&ctx);
+         #[cfg(target_os = "macos")]
+         menu::update(self, &ctx);
++        // Phone-sized windows get fingertip-sized controls; wider ones keep the dense desktop size.
++        theme::phone_touch(&ctx);
+         let t = theme::Tokens::get(&ctx);
+         #[cfg(target_os = "android")]
+         if let Some(b) = android_bridge::bridge() {
+@@ -2802,11 +2805,19 @@ impl CraftApp {
+         }
+ 
+         if self.beginner() || self.state.screen != Screen::Workbench {
+-            egui::Panel::left("app-sidebar")
+-                .exact_size(sidebar::width(self, &ctx))
+-                .resizable(false)
+-                .frame(egui::Frame::new().fill(t.chrome).inner_margin(theme::pad::GUTTER))
+-                .show(ui, |ui| guard_ui(ui, "sidebar", |ui| sidebar::show(self, ui)));
++            if theme::is_phone(&ctx) {
++                // Phone: the sidebar is a drawer over the screen, opened from the title bar's menu
++                // button and closed by a tap on the backdrop. The screen keeps the whole width.
++                if sidebar::drawer_open(&ctx) {
++                    sidebar::drawer(self, &ctx);
++                }
++            } else {
++                egui::Panel::left("app-sidebar")
++                    .exact_size(sidebar::width(self, &ctx))
++                    .resizable(false)
++                    .frame(egui::Frame::new().fill(t.chrome).inner_margin(theme::pad::GUTTER))
++                    .show(ui, |ui| guard_ui(ui, "sidebar", |ui| sidebar::show(self, ui)));
++            }
+             egui::CentralPanel::default().frame(egui::Frame::new().fill(t.canvas)).show(ui, |ui| {
+                 guard_ui(ui, "simple", |ui| match self.state.screen {
+                     Screen::Home | Screen::Workbench => home::show(self, ui),
+diff --git a/crates/ui-egui/src/settings_ui.rs b/crates/ui-egui/src/settings_ui.rs
+index dbc6fae..690442d 100644
+--- a/crates/ui-egui/src/settings_ui.rs
++++ b/crates/ui-egui/src/settings_ui.rs
+@@ -21,7 +21,9 @@ pub fn show(app: &mut CraftApp, ctx: &egui::Context) {
+     }
+     let t = Tokens::get(ctx);
+     let mut open = true;
+-    let frame = egui::Frame::new().fill(t.card).corner_radius(t.r_lg()).inner_margin(theme::pad::CARD).stroke(egui::Stroke::new(1.0, t.card_border));
++    // A phone card keeps the same look with one step less inner margin, so the seven tabs fit.
++    let card_margin = if theme::is_phone(ctx) { theme::pad::PANEL } else { theme::pad::CARD };
++    let frame = egui::Frame::new().fill(t.card).corner_radius(t.r_lg()).inner_margin(card_margin).stroke(egui::Stroke::new(1.0, t.card_border));
+     let available = ctx.content_rect().size() - Vec2::splat(2.0 * theme::space::SM) - frame.total_margin().sum();
+     // A modal (dimmed backdrop, Esc or a click outside closes) with a full-size close button;
+     // egui's window close box is 14 px.
+@@ -45,9 +47,15 @@ pub fn show(app: &mut CraftApp, ctx: &egui::Context) {
+         if width < theme::breakpoint::SETTINGS_RAIL {
+             // A rail would leave too little room for a control at high zoom. The same named,
+             // focusable tabs scroll horizontally instead, without reducing the type size.
+-            egui::ScrollArea::horizontal().id_salt("settings-tabs-horizontal").auto_shrink([false, true]).show(ui, |ui| {
+-                ui.horizontal(|ui| tabs(app, ui, true, 0.0));
+-            });
++            if theme::is_phone(ctx) {
++                // Phone: all seven tabs in one row that fits the screen — nothing scrolls, nothing
++                // is hidden. Same tabs, same icons, same order; the label sits under the icon.
++                phone_tabs(app, ui);
++            } else {
++                egui::ScrollArea::horizontal().id_salt("settings-tabs-horizontal").auto_shrink([false, true]).show(ui, |ui| {
++                    ui.horizontal(|ui| tabs(app, ui, true, 0.0));
++                });
++            }
+             ui.add_space(theme::space::SM);
+             let h = page_height(ctx).min(ui.available_height()).max(0.0);
+             page(app, ui, h);
+@@ -76,6 +84,59 @@ pub fn show(app: &mut CraftApp, ctx: &egui::Context) {
+     }
+ }
+ 
++/// Phone: the seven Settings tabs in a single row that fits the screen. Equal columns, the icon
++/// above a small label, no scrolling and no tab off-screen at 360 dp. Each one is still a full
++/// 48 dp tap target with its name for assistive tech.
++fn phone_tabs(app: &mut CraftApp, ui: &mut Ui) {
++    let t = Tokens::get(ui.ctx());
++    let tabs: [(SettingsTab, &str, &str); 7] = [
++        (SettingsTab::General, "settings", "General"),
++        (SettingsTab::Engines, "cpu", "Engines"),
++        (SettingsTab::Ai, "bot", "AI"),
++        (SettingsTab::Builds, "hammer", "Builds"),
++        (SettingsTab::Plugins, "puzzle", "Plugins"),
++        (SettingsTab::Safety, "shield", "Safety"),
++        (SettingsTab::About, "info", "About"),
++    ];
++    let gap = 2.0;
++    let n = tabs.len() as f32;
++    let cell_w = ((ui.available_width() - gap * (n - 1.0)) / n).floor().max(36.0);
++    let h = theme::phone::ROW;
++    ui.horizontal(|ui| {
++        ui.spacing_mut().item_spacing.x = gap;
++        for (tab, icon, title) in tabs {
++            let title = tr(title);
++            let on = app.state.settings_tab == tab;
++            let (rect, r) = ui.allocate_exact_size(Vec2::new(cell_w, h), egui::Sense::click());
++            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &title));
++            if on {
++                ui.painter().rect_filled(rect, t.radius, t.accent_soft);
++            } else if r.hovered() {
++                ui.painter().rect_filled(rect, t.radius, t.hover);
++            }
++            icons::paint(
++                ui,
++                egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 17.0), Vec2::splat(theme::icon::MD)),
++                icon,
++                theme::icon::MD,
++                if on { t.accent_ink } else { t.icon },
++            );
++            // The label is as wide as its column: a long translation truncates, never overlaps.
++            let mut job = egui::text::LayoutJob::simple_singleline(title.clone(), theme::medium(theme::TINY), if on { t.text } else { t.text_dim });
++            job.wrap = egui::text::TextWrapping::truncate_at_width((cell_w - 4.0).max(12.0));
++            let g = ui.painter().layout_job(job);
++            ui.painter().galley(egui::pos2(rect.center().x - g.size().x / 2.0, rect.bottom() - g.size().y - 6.0), g, t.text);
++            widgets::focus_ring(ui, &r, rect);
++            if r.clicked() {
++                app.state.settings_tab = tab;
++                if tab == SettingsTab::Ai && app.detected.is_none() {
++                    app.detect_backends();
++                }
++            }
++        }
++    });
++}
++
+ fn tabs(app: &mut CraftApp, ui: &mut Ui, horizontal: bool, height: f32) {
+     let t = Tokens::get(ui.ctx());
+     let id = egui::Id::unique("shown-settings-tab");
+@@ -86,6 +147,8 @@ fn tabs(app: &mut CraftApp, ui: &mut Ui, horizontal: bool, height: f32) {
+         previous != Some(shown)
+     });
+     let (mut selected_rect, mut focused_rect) = (None, None);
++    // A phone's tabs are a row of fingertips, not a rail of pointers.
++    let tab_h = if theme::is_phone(ui.ctx()) { theme::phone::ROW } else { TAB_H };
+     for (tab, icon, title) in [
+         (SettingsTab::General, "settings", "General"),
+         (SettingsTab::Engines, "cpu", "Engines"),
+@@ -96,14 +159,14 @@ fn tabs(app: &mut CraftApp, ui: &mut Ui, horizontal: bool, height: f32) {
+         (SettingsTab::About, "info", "About"),
+     ] {
+         if !horizontal && tab == SettingsTab::About {
+-            ui.add_space((height - ui.min_rect().height() - ui.spacing().item_spacing.y - TAB_H).max(theme::space::SM));
++            ui.add_space((height - ui.min_rect().height() - ui.spacing().item_spacing.y - tab_h).max(theme::space::SM));
+         }
+         let id = egui::Id::unique(("settings-tab", title));
+         let title = tr(title);
+         let galley = ui.painter().layout_no_wrap(title.clone(), theme::medium(theme::BODY), if app.state.settings_tab == tab { t.text } else { t.text_dim });
+         let w = if horizontal { galley.size().x + theme::icon::MD + 3.0 * theme::space::MD } else { ui.available_width() };
+         let on = app.state.settings_tab == tab;
+-        let (_, rect) = ui.allocate_space(Vec2::new(w, TAB_H));
++        let (_, rect) = ui.allocate_space(Vec2::new(w, tab_h));
+         let r = ui.interact(rect, id, egui::Sense::click());
+         r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, &title));
+         if on {
+diff --git a/crates/ui-egui/src/sidebar.rs b/crates/ui-egui/src/sidebar.rs
+index 0c4a7f4..367d6c2 100644
+--- a/crates/ui-egui/src/sidebar.rs
++++ b/crates/ui-egui/src/sidebar.rs
+@@ -31,6 +31,50 @@ pub fn folded(app: &CraftApp, ctx: &egui::Context) -> bool {
+ pub fn width(app: &CraftApp, ctx: &egui::Context) -> f32 {
+     if folded(app, ctx) { FOLDED } else { WIDTH }
+ }
++
++/// Phone: whether the drawer is open. It is the same flag the narrow window's chevron sets.
++pub fn drawer_open(ctx: &egui::Context) -> bool {
++    ctx.data(|d| d.get_temp::<bool>(narrow_open_id()).unwrap_or(false))
++}
++
++/// Phone: open or close the drawer.
++pub fn set_drawer(ctx: &egui::Context, open: bool) {
++    ctx.data_mut(|d| d.insert_temp(narrow_open_id(), open));
++}
++
++/// Phone: the sidebar drawn as a drawer over the screen instead of a column that takes a third
++/// of it. It is the same sidebar — New project, Workbench, pinned builds, projects with their
++/// status and their manage menu, Settings — on a dimmed backdrop that closes it on a tap.
++pub fn drawer(app: &mut CraftApp, ctx: &egui::Context) {
++    let t = Tokens::get(ctx);
++    let screen = ctx.content_rect();
++    let w = (screen.width() * theme::phone::DRAWER_SHARE).clamp(240.0, 340.0);
++    // The dimmed backdrop. A tap anywhere on it closes the drawer, as a tap outside a menu does.
++    let backdrop = egui::Area::new(egui::Id::unique("sidebar-drawer-backdrop"))
++        .order(egui::Order::Foreground)
++        .fixed_pos(screen.min)
++        .show(ctx, |ui| {
++            let (rect, resp) = ui.allocate_exact_size(screen.size(), egui::Sense::click());
++            ui.painter().rect_filled(rect, 0.0, egui::Color32::from_rgba_unmultiplied(0, 0, 0, if t.dark() { 150 } else { 90 }));
++            resp
++        });
++    if backdrop.inner.clicked() {
++        set_drawer(ctx, false);
++        return;
++    }
++    egui::Area::new(egui::Id::unique("sidebar-drawer"))
++        .order(egui::Order::Foreground)
++        .fixed_pos(egui::pos2(screen.left(), screen.top()))
++        .show(ctx, |ui| {
++            let frame = egui::Frame::new().fill(t.chrome).inner_margin(theme::pad::GUTTER).stroke(egui::Stroke::new(1.0, t.card_border));
++            frame.show(ui, |ui| {
++                ui.set_width(w);
++                ui.set_height(screen.height());
++                show(app, ui);
++            });
++        });
++}
++
+ const ROW_H: f32 = 34.0;
+ /// Room above the first row and below Settings.
+ const EDGE: f32 = 14.0;
+@@ -46,10 +90,12 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
+         }
+     };
+     let w = ui.available_width();
++    // A phone row is a fingertip tall; a desktop row is a pointer tall.
++    let row_h = if theme::is_phone(ui.ctx()) { theme::phone::ROW } else { ROW_H };
+     // Settings sits at the bottom under a rule, as far from the window's edge as New project is
+     // from the title bar; everything else scrolls above it.
+     let gap = ui.spacing().item_spacing.y;
+-    let top_h = (ui.available_height() - (gap + 10.0 + ROW_H + EDGE)).max(120.0);
++    let top_h = (ui.available_height() - (gap + 10.0 + row_h + EDGE)).max(120.0);
+     ui.allocate_ui_with_layout(Vec2::new(w, top_h), egui::Layout::top_down(egui::Align::Min), |ui| {
+         ui.set_min_height(top_h);
+         ui.add_space(EDGE);
+@@ -114,7 +160,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
+                 if !fold {
+                     let row_w = ui.available_width();
+                     let act_w = 26.0;
+-                    let (full_rect, _) = ui.allocate_exact_size(Vec2::new(row_w, ROW_H), Sense::hover());
++                    let (full_rect, _) = ui.allocate_exact_size(Vec2::new(row_w, row_h), Sense::hover());
+                     let main_rect = egui::Rect::from_min_max(full_rect.min, egui::pos2((full_rect.right() - act_w - 2.0).max(full_rect.left()), full_rect.bottom()));
+                     let mut main_ui = ui.new_child(egui::UiBuilder::new().id_salt(("proj-row", &ws.root)).max_rect(main_rect));
+                     let r = row(&mut main_ui, crate::make::project_icon(m), &m.name, Some((fg, label, urgent)), open_root.as_ref() == Some(&ws.root))
+@@ -178,7 +224,8 @@ pub(crate) fn section_gap(ui: &mut Ui, fold: bool, height: f32) {
+ pub(crate) fn row(ui: &mut Ui, icon: &str, label: &str, status: Option<(egui::Color32, &str, bool)>, on: bool) -> egui::Response {
+     let t = Tokens::get(ui.ctx());
+     let fold = ui.data(|d| d.get_temp::<bool>(egui::Id::unique("sidebar-folded")).unwrap_or(false));
+-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::click());
++    let row_h = if theme::is_phone(ui.ctx()) { theme::phone::ROW } else { ROW_H };
++    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), row_h), Sense::click());
+     let h = widgets::hover_t(ui, &resp);
+     let fill = if on { t.pressed } else { theme::mix(egui::Color32::TRANSPARENT, t.hover, h) };
+     ui.painter().rect_filled(rect, t.radius, fill);
+diff --git a/crates/ui-egui/src/theme.rs b/crates/ui-egui/src/theme.rs
+index 6fb300c..24b8b3d 100644
+--- a/crates/ui-egui/src/theme.rs
++++ b/crates/ui-egui/src/theme.rs
+@@ -536,6 +536,44 @@ pub mod breakpoint {
+     pub const SETTINGS_LABELS: f32 = 560.0;
+ }
+ 
++/// The phone layout. A phone is used one-handed and with a fingertip: the bar splits in two, the
++/// sidebar becomes a drawer over the screen, the workbench gets a bottom tab bar, and every
++/// control is at least [`phone::TOUCH`] tall. Colours, type, icons and themes are unchanged.
++pub mod phone {
++    /// Below this window width the phone layout takes over. A 360 dp phone is well inside it; a
++    /// portrait tablet is not.
++    pub const BREAKPOINT: f32 = 600.0;
++    /// The shortest a tappable control is on a phone: Android asks for 48 dp, one step down so a
++    /// dense list still fits.
++    pub const TOUCH: f32 = 44.0;
++    /// A list row on a phone.
++    pub const ROW: f32 = 48.0;
++    /// One row of the phone's title bar.
++    pub const BAR: f32 = 48.0;
++    /// The workbench's bottom tab bar.
++    pub const TAB: f32 = 56.0;
++    /// How much of the window a drawer may take.
++    pub const DRAWER_SHARE: f32 = 0.86;
++}
++
++/// Whether this window is phone-sized.
++pub fn is_phone(ctx: &egui::Context) -> bool {
++    ctx.content_rect().width() < phone::BREAKPOINT
++}
++
++/// Keep the style's minimum touch target in step with the window: a phone gets [`phone::TOUCH`],
++/// everything wider keeps the dense desktop size. Called every frame, because the window can
++/// rotate or resize into and out of the phone breakpoint without the theme being applied again.
++pub fn phone_touch(ctx: &egui::Context) {
++    let want = if is_phone(ctx) { phone::TOUCH } else { ControlSize::Small.height() };
++    let key = egui::Id::unique("theme-phone-touch");
++    if ctx.data(|d| d.get_temp::<f32>(key)) == Some(want) {
++        return;
++    }
++    ctx.data_mut(|d| d.insert_temp(key, want));
++    ctx.global_style_mut(|s| s.spacing.interact_size = egui::Vec2::splat(want));
++}
++
+ /// Extra horizontal room reserved beside the scrolling Settings content.
+ pub const SETTINGS_CONTENT_INSET: f32 = 14.0;
+ 
+@@ -774,7 +812,7 @@ pub fn apply(ctx: &egui::Context, kind: ThemeKind) {
+         // stays as tall as a small control.
+         let pad_y = ((control.height() - control.text() * 1.2) / 2.0).round();
+         s.spacing.button_padding = egui::vec2(space::MD, pad_y);
+-        s.spacing.interact_size = egui::Vec2::splat(ControlSize::Small.height());
++        s.spacing.interact_size = egui::Vec2::splat(if is_phone(ctx) { phone::TOUCH } else { ControlSize::Small.height() });
+         s.spacing.menu_margin = pad::MENU;
+         // A dropdown's list shows nine rows and a half before it scrolls: the half row says there's more.
+         s.spacing.combo_height = 9.5 * (ControlSize::Medium.height() + space::XXS);
+diff --git a/crates/ui-egui/src/titlebar.rs b/crates/ui-egui/src/titlebar.rs
+index bf29c7f..e351ec0 100644
+--- a/crates/ui-egui/src/titlebar.rs
++++ b/crates/ui-egui/src/titlebar.rs
+@@ -30,13 +30,23 @@ fn scale(ctx: &egui::Context) -> f32 {
+     if NATIVE_FRAME { 1.0 / ctx.zoom_factor() } else { 1.0 }
+ }
+ 
++/// The height of the bar's switches and buttons: the desktop's 30, or a fingertip on a phone.
++fn control(ctx: &egui::Context) -> f32 {
++    if theme::is_phone(ctx) { theme::phone::TOUCH } else { CONTROL }
++}
++
+ fn split_advanced_bar(app: &CraftApp, ctx: &egui::Context) -> bool {
+     let s = scale(ctx);
+     let w = ctx.content_rect().width();
+     if !app.settings.first_run_done {
+         return false;
+     }
+-    // On narrow phones (< 520dp), split into two clean rows even in Simple mode whenever a
++    // A phone always gets the two-row bar, in Simple and Advanced alike: one row cannot hold the
++    // app mark, Clean room, the AI backend and Simple · Advanced at 360 dp.
++    if theme::is_phone(ctx) {
++        return true;
++    }
++    // On narrow windows (< 520dp), split into two clean rows even in Simple mode whenever a
+     // download pill is active so `[Craft Anything]` and `[Clean room]` never collide.
+     if app.beginner() {
+         return crate::engine_ui::global_download(app).is_some() && w < 520.0 * s;
+@@ -49,13 +59,16 @@ fn split_advanced_bar(app: &CraftApp, ctx: &egui::Context) -> bool {
+ pub fn bar(app: &mut CraftApp, ui: &mut Ui) {
+     let t = Tokens::get(ui.ctx());
+     let s = scale(ui.ctx());
+-    let height = HEIGHT * s;
++    let phone = theme::is_phone(ui.ctx());
++    // A phone's two rows are fingertip-tall: 48 dp each, the same chrome colour as the desktop bar.
++    let height = if phone { theme::phone::BAR } else { HEIGHT } * s;
+     let split = split_advanced_bar(app, ui.ctx());
+     egui::Panel::top("titlebar").exact_size(height).frame(egui::Frame::new().fill(t.chrome)).show(ui, |ui| {
+         crate::guard_ui(ui, "title bar", |ui| show(app, ui));
+     });
+     if split {
+-        egui::Panel::top("titlebar-sub").exact_size(36.0 * s).frame(egui::Frame::new().fill(t.chrome)).show(ui, |ui| {
++        let sub_h = if phone { theme::phone::BAR } else { 36.0 } * s;
++        egui::Panel::top("titlebar-sub").exact_size(sub_h).frame(egui::Frame::new().fill(t.chrome)).show(ui, |ui| {
+             crate::guard_ui(ui, "title sub-bar", |ui| show_subbar(app, ui));
+         });
+     }
+@@ -127,7 +140,9 @@ pub fn resize_edges(ctx: &egui::Context) {
+ fn rule(ui: &mut Ui) {
+     let t = Tokens::get(ui.ctx());
+     let s = scale(ui.ctx());
+-    let (r, _) = ui.allocate_exact_size(Vec2::new(s, HEIGHT * s), egui::Sense::hover());
++    // As tall as the row it divides: the desktop bar, or a phone's taller one.
++    let h = ui.max_rect().height().max(HEIGHT * s);
++    let (r, _) = ui.allocate_exact_size(Vec2::new(s, h), egui::Sense::hover());
+     ui.painter().vline(r.center().x, r.y_range(), egui::Stroke::new(s, t.separator));
+ }
+ 
+@@ -198,7 +213,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
+         // Help sits at the end of the bar, apart from what changes how the app works.
+         #[cfg(not(target_arch = "wasm32"))]
+         {
+-            let help = icons::button_box(ui, "circle-help", CONTROL * s, false, "Help");
++            let help = icons::button_box(ui, "circle-help", control(&ctx) * s, false, "Help");
+             egui::Popup::from_toggle_button_response(&help).show(|ui| {
+                 if widgets::menu_item(ui, false, tr("Check for Updates…")).clicked() {
+                     app.trigger_update_check(ui.ctx());
+@@ -208,7 +223,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
+             rule(ui);
+         }
+         if app.settings.first_run_done && split && !app.beginner() {
+-            if icons::button_box(ui, "settings", CONTROL * s, app.state.settings_open, "Settings").clicked() {
++            if icons::button_box(ui, "settings", control(&ctx) * s, app.state.settings_open, "Settings").clicked() {
+                 app.state.settings_open = !app.state.settings_open;
+             }
+             rule(ui);
+@@ -233,7 +248,7 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
+                     usage_pill(app, ui);
+                 }
+                 if ui.available_width() > 300.0 * s {
+-                    crate::requests_ui::label(app, ui, CONTROL, s);
++                    crate::requests_ui::label(app, ui, control(&ctx), s);
+                 }
+             } else if split {
+                 if app.jobs.busy() {
+@@ -242,19 +257,19 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
+                         .on_hover_text(crate::i18n::trf("{n} job(s) running", &[("n", &n.to_string())]));
+                 }
+             } else {
+-                if icons::button_box(ui, "settings", CONTROL * s, app.state.settings_open, "Settings").clicked() {
++                if icons::button_box(ui, "settings", control(&ctx) * s, app.state.settings_open, "Settings").clicked() {
+                     app.state.settings_open = !app.state.settings_open;
+                 }
+                 rule(ui);
+                 let sel = usize::from(app.mode() == Mode::Experienced);
+-                if let Some(i) = widgets::segmented_scaled(ui, &["Simple", "Advanced"], sel, CONTROL - 2.0, theme::LABEL, s) {
++                if let Some(i) = widgets::segmented_scaled(ui, &["Simple", "Advanced"], sel, control(&ctx) - 2.0, theme::LABEL, s) {
+                     app.set_mode(if i == 0 { Mode::Beginner } else { Mode::Experienced });
+                 }
+                 rule(ui);
+                 backend_picker(app, ui, 190.0);
+                 deep_toggle(app, ui);
+                 usage_pill(app, ui);
+-                crate::requests_ui::label(app, ui, CONTROL, s);
++                crate::requests_ui::label(app, ui, control(&ctx), s);
+                 if app.jobs.busy() {
+                     let n = app.jobs.running().filter(|j| j.visible).count();
+                     ui.add(crate::widgets::Spinner::new().size(14.0 * s).color(t.accent))
+@@ -271,6 +286,14 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
+         let ui = &mut left_ui;
+         ui.spacing_mut().item_spacing.x = theme::space::SM * s;
+         ui.add_space(if NATIVE_FRAME { NATIVE_BUTTONS_WIDTH } else { 12.0 } * s);
++        // On a phone the sidebar is a drawer over the screen; this is the button that opens it,
++        // where a thumb reaches it, at the left end of the bar.
++        if theme::is_phone(&ctx) {
++            let open = crate::sidebar::drawer_open(&ctx);
++            if icons::button_box(ui, "menu", control(&ctx) * s, open, "Menu").clicked() {
++                crate::sidebar::set_drawer(&ctx, !open);
++            }
++        }
+         let home = ui.add(crate::app_icon(22.0 * s).sense(egui::Sense::click()));
+         home.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tr("Home")));
+         if home.on_hover_text(tr("Home")).clicked() {
+@@ -306,16 +329,11 @@ fn show_subbar(app: &mut CraftApp, ui: &mut Ui) {
+     let t = Tokens::get(ui.ctx());
+     let s = scale(ui.ctx());
+     let bar = ui.max_rect();
+-    ui.painter().hline(bar.x_range(), bar.bottom() - 0.5 * s, egui::Stroke::new(s, t.separator));
+-    if app.beginner() {
+-        ui.horizontal_centered(|ui| {
+-            ui.spacing_mut().item_spacing.x = theme::space::SM * s;
+-            ui.add_space(theme::space::MD * s);
+-            deep_toggle(app, ui);
+-        });
+-        return;
+-    }
+     let phone_narrow = bar.width() < 480.0 * s;
++    ui.painter().hline(bar.x_range(), bar.bottom() - 0.5 * s, egui::Stroke::new(s, t.separator));
++    // The row scrolls sideways, so nothing is ever dropped to make it fit: on a 360 dp phone the
++    // Clean room switch, the AI backend, what the AI used and Simple · Advanced are all here,
++    // one drag away, in the same order and the same style as on the desktop bar.
+     egui::ScrollArea::horizontal()
+         .id_salt("titlebar-sub-scroll")
+         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+@@ -326,20 +344,23 @@ fn show_subbar(app: &mut CraftApp, ui: &mut Ui) {
+                 ui.spacing_mut().item_spacing.x = (if phone_narrow { theme::space::XS } else { theme::space::SM }) * s;
+                 ui.add_space((if phone_narrow { theme::space::SM } else { theme::space::MD }) * s);
+                 deep_toggle(app, ui);
++                if app.beginner() {
++                    usage_pill(app, ui);
++                    crate::requests_ui::label(app, ui, control(ui.ctx()), s);
++                    return;
++                }
+                 let picker_w = if phone_narrow {
+                     (bar.width() - 270.0 * s).clamp(84.0, 140.0)
+                 } else {
+                     (ui.available_width() - 185.0 * s).clamp(110.0, 185.0)
+                 };
+                 backend_picker(app, ui, picker_w);
+-                if !phone_narrow {
+-                    usage_pill(app, ui);
+-                    crate::requests_ui::label(app, ui, CONTROL - 2.0, s);
+-                }
++                usage_pill(app, ui);
++                crate::requests_ui::label(app, ui, control(ui.ctx()) - 2.0, s);
+                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                     ui.add_space((if phone_narrow { theme::space::SM } else { theme::space::MD }) * s);
+                     let sel = usize::from(app.mode() == Mode::Experienced);
+-                    if let Some(i) = widgets::segmented_scaled(ui, &["Simple", "Advanced"], sel, CONTROL - 4.0, theme::LABEL, s) {
++                    if let Some(i) = widgets::segmented_scaled(ui, &["Simple", "Advanced"], sel, control(ui.ctx()) - 4.0, theme::LABEL, s) {
+                         app.set_mode(if i == 0 { Mode::Beginner } else { Mode::Experienced });
+                     }
+                 });
+@@ -418,7 +439,7 @@ fn deep_toggle(app: &mut CraftApp, ui: &mut Ui) {
+     let label = tr(if deep { "Deep" } else { "Clean room" });
+     let s = scale(ui.ctx());
+     let g = widgets::label_galley(ui, &label, theme::LABEL * s, t.text);
+-    let size = Vec2::new(g.size().x + 64.0 * s, CONTROL * s);
++    let size = Vec2::new(g.size().x + 64.0 * s, control(ui.ctx()) * s);
+     let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+     let fill = if resp.hovered() { t.hover } else { egui::Color32::TRANSPARENT };
+     ui.painter().rect(rect, t.radius, fill, egui::Stroke::new(s, t.card_border), egui::StrokeKind::Inside);
+@@ -458,7 +479,7 @@ fn backend_picker(app: &mut CraftApp, ui: &mut Ui, desired_w: f32) {
+     ui.scope(|ui| {
+         let s = scale(ui.ctx());
+         let spacing = ui.spacing_mut();
+-        spacing.interact_size.y = CONTROL * s;
++        spacing.interact_size.y = control(ui.ctx()) * s;
+         // The box takes its padding from the style, which zooms; keep it the bar's size too.
+         spacing.button_padding *= s;
+         spacing.icon_width *= s;
+diff --git a/crates/ui-egui/src/widgets.rs b/crates/ui-egui/src/widgets.rs
+index 97c5f13..6e7f273 100644
+--- a/crates/ui-egui/src/widgets.rs
++++ b/crates/ui-egui/src/widgets.rs
+@@ -674,7 +674,9 @@ impl egui::Widget for Button<'_> {
+         let galley = label_galley(ui, &tr(label), size.text(), t.text);
+         let icon_w = if icon.is_some() { size.icon() + ICON_GAP } else { 0.0 };
+         // Taller than its size only when the label is (a zoomed or fallback font).
+-        let wanted = Vec2::new(galley.size().x + icon_w + size.pad_x() * 2.0, (galley.size().y + theme::space::SM).max(size.height()));
++        // On a phone every button is at least fingertip-tall; its label and icon keep their size.
++        let min_h = if theme::is_phone(ui.ctx()) { size.height().max(theme::phone::TOUCH) } else { size.height() };
++        let wanted = Vec2::new(galley.size().x + icon_w + size.pad_x() * 2.0, (galley.size().y + theme::space::SM).max(min_h));
+         let wanted = if wide { Vec2::new(wanted.x.max(ui.available_width()), wanted.y) } else { wanted };
+         let (rect, resp) = ui.allocate_exact_size(wanted, if enabled { Sense::click() } else { Sense::hover() });
+         let h = if enabled { hover_t(ui, &resp) } else { 0.0 };
+@@ -769,7 +771,9 @@ pub fn caption_link(ui: &mut Ui, label: &str) -> Response {
+ /// A segmented switch; the selected segment is a raised card on a sunken track. Returns the newly
+ /// picked index when it changes.
+ pub fn segmented(ui: &mut Ui, options: &[&str], selected: usize, size: ControlSize) -> Option<usize> {
+-    segmented_scaled(ui, options, selected, size.height(), size.text(), 1.0)
++    // A phone's segmented switch is a tap target, not a toolbar chip: same type, taller track.
++    let h = if theme::is_phone(ui.ctx()) { size.height().max(theme::phone::TOUCH) } else { size.height() };
++    segmented_scaled(ui, options, selected, h, size.text(), 1.0)
+ }
+ 
+ /// [`segmented`] at a given height and label size, with every size in it, padding too, multiplied
+diff --git a/crates/ui-egui/src/workbench.rs b/crates/ui-egui/src/workbench.rs
+index e70c17d..87ec20c 100644
+--- a/crates/ui-egui/src/workbench.rs
++++ b/crates/ui-egui/src/workbench.rs
+@@ -100,12 +100,17 @@ const COMPACT_WORKBENCH_BELOW: f32 = 960.0;
+ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
+     let t = Tokens::get(ui.ctx());
+     let avail = ui.available_size();
++    let phone = theme::is_phone(ui.ctx());
+     let compact = avail.x < COMPACT_WORKBENCH_BELOW;
+-    egui::Panel::left("wb-rail-icons")
+-        .exact_size(48.0)
+-        .resizable(false)
+-        .frame(egui::Frame::new().fill(t.chrome).inner_margin(theme::pad::TIGHT))
+-        .show(ui, |ui| rail_icons(app, ui, compact));
++    // A phone has no room for a column of icons beside the list: the rail kinds become a strip
++    // above it (`rail_kinds_strip`) and the three panes a bottom tab bar (`phone_tab_bar`).
++    if !phone {
++        egui::Panel::left("wb-rail-icons")
++            .exact_size(48.0)
++            .resizable(false)
++            .frame(egui::Frame::new().fill(t.chrome).inner_margin(theme::pad::TIGHT))
++            .show(ui, |ui| rail_icons(app, ui, compact));
++    }
+ 
+     if !compact {
+         if app.state.wb_rail_open {
+@@ -127,6 +132,10 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
+     let mut open = app.state.bottom_open;
+     let max_console_h = if avail.y < 520.0 { (avail.y * 0.52).max(120.0) } else { (avail.y - 160.0).clamp(140.0, 600.0) };
+     let default_console_h = 260.0_f32.min(max_console_h);
++    // Added before the console, so the console stacks above the tab bar instead of under it.
++    if phone {
++        phone_tab_bar(app, ui);
++    }
+     // A new id: nobody could resize the old one, so its saved sizes were never anyone's choice.
+     egui::Panel::bottom("wb-console")
+         .resizable(true)
+@@ -157,7 +166,30 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
+     egui::CentralPanel::default()
+         .frame(egui::Frame::new().fill(t.canvas).inner_margin(Margin::ZERO))
+         .show(ui, |ui| {
+-            if compact {
++            if compact && phone {
++                // One pane at a time, chosen from the bottom tab bar; the rail kinds scroll above
++                // the list, and the centre keeps its own tab strip.
++                match app.state.wb_narrow_pane {
++                    0 => {
++                        egui::Frame::new().fill(t.chrome).show(ui, |ui| {
++                            ui.set_width(ui.available_width());
++                            rail_kinds_strip(app, ui);
++                        });
++                        ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), egui::Stroke::new(1.0, t.separator));
++                        egui::Frame::new().fill(t.chrome).inner_margin(Margin { left: 10, right: 10, top: 8, bottom: 8 }).show(ui, |ui| {
++                            ui.set_width(ui.available_width());
++                            crate::guard_ui(ui, "rail", |ui| rail(app, ui));
++                        });
++                    }
++                    2 => {
++                        egui::Frame::new().fill(t.chrome).inner_margin(Margin { left: 10, right: 10, top: 10, bottom: 8 }).show(ui, |ui| {
++                            ui.set_width(ui.available_width());
++                            crate::guard_ui(ui, "inspector", |ui| right(app, ui));
++                        });
++                    }
++                    _ => crate::guard_ui(ui, "centre", |ui| center(app, ui, compact)),
++                }
++            } else if compact {
+                 egui::Frame::new().fill(t.chrome).inner_margin(theme::pad::GUTTER).show(ui, |ui| {
+                     ui.set_width(ui.available_width());
+                     ui.horizontal(|ui| {
+@@ -189,6 +221,96 @@ pub fn show(app: &mut CraftApp, ui: &mut Ui) {
+         });
+ }
+ 
++/// Phone: the rail kinds (Targets, Functions, Strings, …) as a sideways-scrolling strip of the
++/// same icons above the list, instead of a column beside it. A tap on the active kind folds the
++/// list away, as it does on the desktop strip.
++fn rail_kinds_strip(app: &mut CraftApp, ui: &mut Ui) {
++    egui::ScrollArea::horizontal()
++        .id_salt("wb-rail-kinds")
++        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
++        .auto_shrink([false, true])
++        .show(ui, |ui| {
++            ui.horizontal(|ui| {
++                ui.spacing_mut().item_spacing.x = theme::space::XS;
++                ui.add_space(theme::space::XS);
++                for k in RailKind::ALL {
++                    let active = app.state.rail == k;
++                    let on = active && app.state.wb_narrow_pane == 0;
++                    if icons::button_box(ui, k.icon(), theme::phone::TOUCH, on, k.title()).clicked() {
++                        if active {
++                            app.state.wb_narrow_pane = if app.state.wb_narrow_pane == 0 { 1 } else { 0 };
++                        } else {
++                            app.state.rail = k;
++                            app.state.rail_filter.clear();
++                            app.state.wb_rail_open = true;
++                            app.state.wb_narrow_pane = 0;
++                            app.ensure_rail_loaded();
++                        }
++                    }
++                }
++                ui.add_space(theme::space::XS);
++            });
++        });
++}
++
++/// Phone: the workbench's three panes — the list, the code and the inspector — as a bottom tab
++/// bar, with the command palette and the projects button at its right end: the same buttons the
++/// desktop's left icon strip carries, moved where a thumb reaches them.
++fn phone_tab_bar(app: &mut CraftApp, ui: &mut Ui) {
++    let t = Tokens::get(ui.ctx());
++    let pane = usize::from(app.state.wb_narrow_pane.min(2));
++    let tabs: [(&str, &str); 3] = [(app.state.rail.icon(), app.state.rail.title()), ("code", "Code"), ("shield-check", "Inspector")];
++    egui::Panel::bottom("wb-phone-tabs")
++        .exact_size(theme::phone::TAB)
++        .resizable(false)
++        .frame(egui::Frame::new().fill(t.chrome).inner_margin(Margin { left: 4, right: 4, top: 4, bottom: 4 }))
++        .show(ui, |ui| {
++            let full = ui.available_width();
++            let actions_w = 2.0 * theme::phone::TOUCH;
++            let tab_w = ((full - actions_w) / 3.0).max(48.0);
++            let h = ui.available_height();
++            ui.horizontal(|ui| {
++                ui.spacing_mut().item_spacing.x = 0.0;
++                for (i, (icon, label)) in tabs.iter().enumerate() {
++                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(tab_w, h), egui::Sense::click());
++                    let on = i == pane;
++                    if on {
++                        ui.painter().rect_filled(rect, t.radius_sm, t.accent_soft);
++                    } else if resp.hovered() {
++                        ui.painter().rect_filled(rect, t.radius_sm, t.hover);
++                    }
++                    let ink = if on { t.accent_ink } else { t.icon };
++                    icons::paint(
++                        ui,
++                        egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.center().y - 8.0), Vec2::splat(theme::icon::MD)),
++                        icon,
++                        theme::icon::MD,
++                        ink,
++                    );
++                    let g = ui.painter().layout_no_wrap(tr(label), theme::medium(theme::CAPTION), if on { t.text } else { t.text_dim });
++                    ui.painter().galley(egui::pos2(rect.center().x - g.size().x / 2.0, rect.center().y + 4.0), g, t.text);
++                    widgets::focus_ring(ui, &resp, rect);
++                    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, tr(label)));
++                    if resp.clicked() {
++                        app.state.wb_narrow_pane = i as u8;
++                    }
++                }
++                // The command palette and the projects button: the two the desktop strip keeps at
++                // its foot.
++                if icons::button_box(ui, "search", theme::phone::TOUCH, app.state.palette.open, "Command palette (Ctrl/⌘ K)").clicked() {
++                    app.state.palette.open = true;
++                }
++                let r = icons::button_box(ui, "hammer", theme::phone::TOUCH, false, "Projects and builds");
++                if !app.asking.is_empty() {
++                    ui.painter().circle_filled(r.rect.right_top() + egui::vec2(-7.0, 7.0), 4.5, t.warning);
++                }
++                if r.clicked() {
++                    app.state.screen = if app.workspace.is_some() { crate::state::Screen::Project } else { crate::state::Screen::Home };
++                }
++            });
++        });
++}
++
+ fn rail_icons(app: &mut CraftApp, ui: &mut Ui, compact: bool) {
+     ui.vertical_centered(|ui| {
+         for k in RailKind::ALL {
